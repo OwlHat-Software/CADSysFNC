@@ -562,6 +562,42 @@ type
     procedure AWiderAlphabetOfColumnsGoesOnToAA;
   end;
 
+  { : CS-U4: a drawing's extension beyond 1E8 - a map in millimetres, RD
+    New at 1.5E8 to 6.2E8 - is the drawing's own box. }
+  [TestFixture]
+  TCADDrawingExtensionTests = class(TObject)
+  private
+    FCAD: TFNCCADCmp2D;
+    procedure AddRDLines;
+  public
+    [Setup]
+    procedure Setup;
+    [TearDown]
+    procedure TearDown;
+    [Test]
+    procedure AnRDDrawingGivesExactlyItsOwnBox;
+    [Test]
+    procedure AFarNegativeDrawingDoesToo;
+    [Test]
+    procedure ASmallDrawingIsAsBefore;
+    [Test]
+    procedure NoObjectsIsEmpty;
+    [Test]
+    procedure EveryLayerOffIsEmpty;
+    [Test]
+    procedure AHiddenObjectFirstDoesNotCount;
+    [Test]
+    procedure A3DDrawingBeyond1E8;
+    [Test]
+    procedure AViewportThatFramesNothingTakesTheRDBox;
+    [Test]
+    procedure APageSetupWithNoWindowTakesTheRDBox;
+    [Test]
+    procedure ZoomAllShowsTheRDDrawingWithItsMargin;
+    [Test]
+    procedure ZoomAllWithEveryLayerOffLeavesTheViewAlone;
+  end;
+
 implementation
 
 { ==================================================================
@@ -3343,6 +3379,197 @@ begin
   Assert.IsTrue(TmpText.StartsWith('AA1 '), TmpText);
 end;
 
+{ ================================================================== }
+{ TCADDrawingExtensionTests }
+{ ================================================================== }
+
+procedure TCADDrawingExtensionTests.Setup;
+begin
+  FCAD := TFNCCADCmp2D.Create(nil);
+end;
+
+procedure TCADDrawingExtensionTests.TearDown;
+begin
+  FCAD.Free;
+end;
+
+procedure TCADDrawingExtensionTests.AddRDLines;
+begin
+  { The two lines of CS-U4's exit check: RD New, in millimetres. }
+  FCAD.AddObject(-1, TLine2D.Create(-1, Point2D(155000000, 463000000),
+    Point2D(155100000, 463075000)));
+  FCAD.AddObject(-1, TLine2D.Create(-1, Point2D(155050000, 462990000),
+    Point2D(155060000, 463000000)));
+end;
+
+procedure AssertBox(const AExpected, AActual: TRect2D; const AWhat: string);
+begin
+  Assert.AreEqual(Double(AExpected.Left), Double(AActual.Left), 0.001, AWhat + ' left');
+  Assert.AreEqual(Double(AExpected.Bottom), Double(AActual.Bottom), 0.001, AWhat + ' bottom');
+  Assert.AreEqual(Double(AExpected.Right), Double(AActual.Right), 0.001, AWhat + ' right');
+  Assert.AreEqual(Double(AExpected.Top), Double(AActual.Top), 0.001, AWhat + ' top');
+end;
+
+function IsEmptyBox(const ABox: TRect2D): Boolean;
+begin
+  Result := (ABox.Right - ABox.Left <= 0) or (ABox.Top - ABox.Bottom <= 0);
+end;
+
+procedure TCADDrawingExtensionTests.AnRDDrawingGivesExactlyItsOwnBox;
+begin
+  AddRDLines;
+  AssertBox(Rect2D(155000000, 462990000, 155100000, 463075000),
+    FCAD.DrawingExtension, 'the RD drawing');
+end;
+
+procedure TCADDrawingExtensionTests.AFarNegativeDrawingDoesToo;
+begin
+  FCAD.AddObject(-1, TLine2D.Create(-1, Point2D(-3E8, -4E8),
+    Point2D(-2.9E8, -3.95E8)));
+  AssertBox(Rect2D(-3E8, -4E8, -2.9E8, -3.95E8), FCAD.DrawingExtension,
+    'beyond -1E8');
+end;
+
+procedure TCADDrawingExtensionTests.ASmallDrawingIsAsBefore;
+begin
+  FCAD.AddObject(-1, TLine2D.Create(-1, Point2D(10, 20), Point2D(110, 70)));
+  FCAD.AddObject(-1, TLine2D.Create(-1, Point2D(-5, 30), Point2D(0, 90)));
+  AssertBox(Rect2D(-5, 20, 110, 90), FCAD.DrawingExtension, 'small');
+end;
+
+procedure TCADDrawingExtensionTests.NoObjectsIsEmpty;
+begin
+  Assert.IsTrue(IsEmptyBox(FCAD.DrawingExtension), 'empty, and set');
+end;
+
+procedure TCADDrawingExtensionTests.EveryLayerOffIsEmpty;
+begin
+  AddRDLines;
+  FCAD.Layers[0].Visible := False;
+  Assert.IsTrue(IsEmptyBox(FCAD.DrawingExtension), 'nothing counted');
+end;
+
+procedure TCADDrawingExtensionTests.AHiddenObjectFirstDoesNotCount;
+var
+  TmpHidden: TObject2D;
+begin
+  { The union starts from the first object that counts, not the first
+    object. }
+  TmpHidden := TLine2D.Create(-1, Point2D(0, 0), Point2D(10, 10));
+  FCAD.AddObject(-1, TmpHidden);
+  TmpHidden.Layer := 1;
+  FCAD.Layers[1].Visible := False;
+  AddRDLines;
+  AssertBox(Rect2D(155000000, 462990000, 155100000, 463075000),
+    FCAD.DrawingExtension, 'without the hidden one');
+end;
+
+procedure TCADDrawingExtensionTests.A3DDrawingBeyond1E8;
+var
+  TmpCAD: TFNCCADCmp3D;
+  TmpBox: TRect3D;
+begin
+  TmpCAD := TFNCCADCmp3D.Create(nil);
+  try
+    TmpCAD.AddObject(-1, TLine3D.Create(-1, Point3D(155000000, 463000000, 2E8),
+      Point3D(155100000, 463075000, 2.5E8)));
+    TmpBox := TmpCAD.DrawingExtension;
+    Assert.AreEqual(155000000.0, Double(TmpBox.FirstEdge.X), 0.001, 'X from');
+    Assert.AreEqual(463000000.0, Double(TmpBox.FirstEdge.Y), 0.001, 'Y from');
+    Assert.AreEqual(2E8, Double(TmpBox.FirstEdge.Z), 0.001, 'Z from');
+    Assert.AreEqual(155100000.0, Double(TmpBox.SecondEdge.X), 0.001, 'X to');
+    Assert.AreEqual(463075000.0, Double(TmpBox.SecondEdge.Y), 0.001, 'Y to');
+    Assert.AreEqual(2.5E8, Double(TmpBox.SecondEdge.Z), 0.001, 'Z to');
+  finally
+    TmpCAD.Free;
+  end;
+end;
+
+procedure TCADDrawingExtensionTests.AViewportThatFramesNothingTakesTheRDBox;
+var
+  TmpSheet: TCADSheet;
+  TmpVP: TCADSheetViewport;
+  TmpView: TCADViewSpec;
+begin
+  AddRDLines;
+  TmpSheet := FCAD.Sheets.Add('Map');
+  TmpVP := TmpSheet.AddViewport;
+  TmpVP.RectMM := Rect2D(10, 10, 200, 150);
+  TmpView := TmpVP.View;
+  TmpView.Window := Rect2D(0, 0, 0, 0);
+  TmpVP.View := TmpView;
+  { The window it falls back on is the drawing's box: its centre is the
+    drawing's centre, and the scale fits its 85 km of height into the
+    viewport's 140 mm - the tighter of the two. }
+  Assert.AreEqual(155050000.0, Double(TmpVP.ModelCentre(FCAD).X), 0.001,
+    'centre X');
+  Assert.AreEqual(463032500.0, Double(TmpVP.ModelCentre(FCAD).Y), 0.001,
+    'centre Y');
+  Assert.AreEqual(85000.0 / 140, Double(TmpVP.EffectiveUnitsPerMM(FCAD)),
+    0.001, 'the scale');
+end;
+
+procedure TCADDrawingExtensionTests.APageSetupWithNoWindowTakesTheRDBox;
+var
+  TmpSetup: TCADPageSetup;
+begin
+  AddRDLines;
+  TmpSetup := TCADPageSetup.Default;
+  AssertBox(Rect2D(155000000, 462990000, 155100000, 463075000),
+    TmpSetup.EffectiveWindow(FCAD), 'the page''s window');
+end;
+
+procedure TCADDrawingExtensionTests.ZoomAllShowsTheRDDrawingWithItsMargin;
+var
+  TmpView: TFNCCADViewport2D;
+  TmpWin: TRect2D;
+begin
+  AddRDLines;
+  TmpView := TFNCCADViewport2D.Create(nil);
+  try
+    TmpView.Width := 400;
+    TmpView.Height := 300;
+    TmpView.CADCmp := FCAD;
+    TmpView.ZoomToExtension;
+    TmpWin := TmpView.VisualRect;
+    { The drawing, 100 km by 85 km, and its margin of a twentieth of the
+      larger side on each side - not hundreds of kilometres down to
+      (1E8, 1E8). }
+    Assert.IsTrue((TmpWin.Left <= 155000000) and (TmpWin.Right >= 155100000) and
+      (TmpWin.Bottom <= 462990000) and (TmpWin.Top >= 463075000),
+      Format('the drawing is in view: %.0f %.0f %.0f %.0f',
+      [TmpWin.Left, TmpWin.Bottom, TmpWin.Right, TmpWin.Top]));
+    Assert.IsTrue((TmpWin.Left >= 155000000 - 60000) and
+      (TmpWin.Bottom >= 462990000 - 60000),
+      Format('and not much more: %.0f %.0f %.0f %.0f',
+      [TmpWin.Left, TmpWin.Bottom, TmpWin.Right, TmpWin.Top]));
+    Assert.IsTrue(TmpWin.Right - TmpWin.Left < 200000, 'about the drawing''s width');
+  finally
+    TmpView.Free;
+  end;
+end;
+
+procedure TCADDrawingExtensionTests.ZoomAllWithEveryLayerOffLeavesTheViewAlone;
+var
+  TmpView: TFNCCADViewport2D;
+  TmpBefore: TRect2D;
+begin
+  AddRDLines;
+  TmpView := TFNCCADViewport2D.Create(nil);
+  try
+    TmpView.Width := 400;
+    TmpView.Height := 300;
+    TmpView.CADCmp := FCAD;
+    TmpView.ZoomWindow(Rect2D(0, 0, 400, 300));
+    TmpBefore := TmpView.VisualRect;
+    FCAD.Layers[0].Visible := False;
+    TmpView.ZoomToExtension;
+    AssertBox(TmpBefore, TmpView.VisualRect, 'unchanged');
+  finally
+    TmpView.Free;
+  end;
+end;
+
 initialization
 
 TDUnitX.RegisterTestFixture(TCADViewportInsetTests);
@@ -3360,5 +3587,6 @@ TDUnitX.RegisterTestFixture(TCADViewLinkTests);
 TDUnitX.RegisterTestFixture(TCADViewFromSelectionTests);
 TDUnitX.RegisterTestFixture(TCADSheetDrawingTests);
 TDUnitX.RegisterTestFixture(TCADSheetTilingTests);
+TDUnitX.RegisterTestFixture(TCADDrawingExtensionTests);
 
 end.

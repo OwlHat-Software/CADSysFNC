@@ -22197,12 +22197,17 @@ function TFNCCADCmp2D.GetExtension: TRect2D;
 var
   Tmp: TObject2D;
   TmpIter: TGraphicObjIterator;
+  TmpFirst: Boolean;
 begin
+  { Nothing counted: a box turned inside out, which every caller reads as
+    empty (width or height not above zero). It used to be left unset
+    when there were no objects at all. }
+  Result := Rect2D(MaxCoord, MaxCoord, MinCoord, MinCoord);
   if ObjectsCount = 0 then
     Exit;
+  TmpFirst := True;
   TmpIter := ObjectsIterator;
   try
-    Result := Rect2D(MaxCoord, MaxCoord, MinCoord, MinCoord);
     Tmp := TmpIter.First as TObject2D;
     while Tmp <> nil do
     begin
@@ -22212,15 +22217,26 @@ begin
           Tmp.UpdateExtension(Self);
         finally
         end;
-        { Set the new extension if necessary. }
-        if Tmp.Box.Left < Result.Left then
-          Result.Left := Tmp.Box.Left;
-        if Tmp.Box.Right > Result.Right then
-          Result.Right := Tmp.Box.Right;
-        if Tmp.Box.Bottom < Result.Bottom then
-          Result.Bottom := Tmp.Box.Bottom;
-        if Tmp.Box.Top > Result.Top then
-          Result.Top := Tmp.Box.Top;
+        { The union starts from the first object's own box (CS-U4).
+          Starting it from +-MaxCoord (1E8) meant a drawing beyond 1E8 -
+          a map in millimetres, RD New is 1.5E8 to 6.2E8 - always reached
+          back down to (1E8, 1E8). }
+        if TmpFirst then
+        begin
+          Result := Tmp.Box;
+          TmpFirst := False;
+        end
+        else
+        begin
+          if Tmp.Box.Left < Result.Left then
+            Result.Left := Tmp.Box.Left;
+          if Tmp.Box.Right > Result.Right then
+            Result.Right := Tmp.Box.Right;
+          if Tmp.Box.Bottom < Result.Bottom then
+            Result.Bottom := Tmp.Box.Bottom;
+          if Tmp.Box.Top > Result.Top then
+            Result.Top := Tmp.Box.Top;
+        end;
       end;
       Tmp := TmpIter.Next as TObject2D;
     end;
@@ -22689,8 +22705,19 @@ begin
     Exit;
   end;
   NewWindow2D := fCADCmp2D.DrawingExtension;
+  { Every object on a layer that is off: nothing to zoom to. This zoomed
+    to the inside-out box, from +1E8 to -1E8. }
+  if (NewWindow2D.Right < NewWindow2D.Left) or
+    (NewWindow2D.Top < NewWindow2D.Bottom) then
+  begin
+    Repaint;
+    Exit;
+  end;
   Marg := Abs(NewWindow2D.Right - NewWindow2D.Left) / 20;
   Marg := {%H-}MaxValue([Marg, Abs(NewWindow2D.Top - NewWindow2D.Bottom) / 20]);
+  { A single point: some room round it, as in 3D. }
+  if Marg = 0.0 then
+    Marg := 1.0;
   NewWindow2D.Left := NewWindow2D.Left - Marg;
   NewWindow2D.Right := NewWindow2D.Right + Marg;
   NewWindow2D.Bottom := NewWindow2D.Bottom - Marg;
@@ -23987,14 +24014,17 @@ function TFNCCADCmp3D.GetExtension: TRect3D;
 var
   Tmp: TObject3D;
   TmpIter: TGraphicObjIterator;
+  TmpFirst: Boolean;
 begin
+  { Nothing counted: inside out, as in 2D. }
+  Result := Rect3D(MaxCoord, MaxCoord, MaxCoord, MinCoord, MinCoord,
+    MinCoord);
   if (ObjectsCount = 0) or (IsBlocked) then
     Exit;
+  TmpFirst := True;
   TmpIter := ObjectsIterator;
   try
     Tmp := TmpIter.First as TObject3D;
-    Result := Rect3D(MaxCoord, MaxCoord, MaxCoord, MinCoord, MinCoord,
-      MinCoord);
     while Tmp <> nil do
     begin
       if fLayers[Tmp.Layer].fVisible then
@@ -24003,7 +24033,14 @@ begin
           Tmp.UpdateExtension(Self);
         finally
         end;
-        { Set the new extension if necessary. }
+        { From the first object's own box, as in 2D (CS-U4). }
+        if TmpFirst then
+        begin
+          Result := Tmp.Box;
+          TmpFirst := False;
+          Tmp := TmpIter.Next as TObject3D;
+          Continue;
+        end;
         if Tmp.Box.FirstEdge.X < Result.FirstEdge.X then
           Result.FirstEdge.X := Tmp.Box.FirstEdge.X;
         if Tmp.Box.SecondEdge.X > Result.SecondEdge.X then
@@ -24491,6 +24528,12 @@ begin
   // Project Extension box on NRC plane with a margin.
   // Project box on NRC plane with a margin.
   ExtBox := fCADCmp3D.DrawingExtension;
+  { Every object on a layer that is off: nothing to zoom to. }
+  if ExtBox.SecondEdge.X < ExtBox.FirstEdge.X then
+  begin
+    Repaint;
+    Exit;
+  end;
   Marg := Abs(ExtBox.SecondEdge.X - ExtBox.FirstEdge.X) / 20.0;
   Marg := {%H-}MaxValue
     ([Marg, Abs(ExtBox.SecondEdge.Y - ExtBox.FirstEdge.Y) / 20.0]);
