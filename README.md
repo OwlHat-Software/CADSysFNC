@@ -166,7 +166,7 @@ Two DUnitX console suites under `Test`, run together by
 
 * `CADSys4Tests` — geometry, structures, shapes, JSON persistence, DXF, saved
   views, the page model, sheets, and the drawing layer with its VCL backend.
-  748 tests.
+  759 tests.
 * `CADSysFNCTests` — the FNC backend drawn into a `TTMSFNCGraphics` bitmap. 80
   tests.
 

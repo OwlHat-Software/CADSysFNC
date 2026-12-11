@@ -1,4 +1,4 @@
-<!-- Copied from VisualPlannerFNC\docs\library-changes\cadsysfnc_changes.md (its master), 2026-11-16.
+<!-- Copied from VisualPlannerFNC\docs\library-changes\cadsysfnc_changes.md (its master), 2026-12-11.
      The status of each item is kept here. -->
 
 | ID | Change | Priority | Status |
@@ -6,6 +6,7 @@
 | CS-U1 | A layer can go back to not modified | Low | Done (ffed297) |
 | CS-U2 | A hidden layer is hidden on paper too | High | Done (c97dd5e) |
 | CS-U3 | A PDF whose pages differ by more than their sheet | Medium | Done (fa60770) |
+| CS-U4 | The drawing's extension beyond 100 km | Medium | Done (db3f0b4) |
 # CADSysFNC - changes wanted by VisualPlanner
 
 Specified here, made in the CADSysFNC repository. Numbers `CS-Un` are VisualPlanner's own, to keep them apart from the
@@ -26,7 +27,8 @@ whole document with `CheckStep`.
 
 **Priority:** low. Nothing is wrong for the user.
 
-**Done as (`ffed297`):** `TLayer.Reset` and `TLayers.Reset(const AIndex: Byte)`: everything `TLayer.Create` gives a layer (name, pen with width, mode and line weight, brush with its gradient, pattern, Active, Visible, Opaque, Streamable, Tag) and `Modified` False, so `SaveToJSON` leaves the layer out again. The pen and brush stay the same instances. Tests in `CADSys4.Tests.Structures` (`TLayersTests.Reset_*`). Left for VisualPlanner: `SetLayersText` calls it and `NewLayerGoesBackInValue` checks the whole document.
+**Status:** done in CADSysFNC, ffed297 (`TLayers.Reset`, `TLayer.Reset`). In VisualPlanner (2026-11-16): `SetLayersText`
+resets a layer that is not in the image, and `NewLayerGoesBackInValue` checks the whole document with `CheckStep`.
 
 ## CS-U2 - A hidden layer is hidden on paper too
 
@@ -51,10 +53,10 @@ switched off do not show that layer.
 
 **Priority:** high. What is printed differs from what the user switched off.
 
-**Done as (`c97dd5e`):** both loops as asked, and the same fault in `CADDrawPage` (a page of the model, to the printer and PDF) and in `CopyRectToCanvas` of the 2D and 3D viewports, which print too. Tests in `CADSys4.Tests.Sheets` and `CADSys4.Tests.Print` (recording canvas). Found on the way and not changed: a viewport that frames the whole drawing raises `ECADPageError` ("The drawing is empty") when every object is on a layer that is off, because `DrawingExtension` leaves hidden layers out. Not checked here: VisualPlanner's paper view and PDF with a layer off.
-
 **Status:** done in CADSysFNC, c97dd5e (2026-11-16): the two loops and also the page route and `CopyRectToCanvas`, with tests;
-CADSysFNC keeps VisualPlanner's list in `docs\visualplanner-changes.md`.
+CADSysFNC keeps VisualPlanner's list in `docs\visualplanner-changes.md`. Checked in VisualPlanner (2026-11-16, `/titletest`
+on Uithoorn): with the layer with the most objects switched off, its objects are gone from the paper view as PNG and as PDF
+(both smaller; the PNG looked at), the rest of the paper view unchanged.
 
 ## CS-U3 - A PDF whose pages differ by more than their sheet
 
@@ -73,4 +75,27 @@ of three pages with the three colours. In VisualPlanner: *Scenes - Export...* to
 
 **Priority:** medium. Until it is in, VisualPlanner writes a PDF per scene.
 
-**Done as (`fa60770`):** the writer, `TCADPDFWriter` in `FNCCS4PDF`: `BeginDocument(AFileName)`, then `AddSheet(ASheet)`, `AddPage(ASetup, APage)` (a page setup's `View.Window` is the model window) and `AddSheetTile` any number of times, each page drawn as the drawing is at that moment and on its own paper, then `EndDocument`. `CADSaveSheetsToPDF`, `CADSavePagesToPDF` and `CADSaveSheetTiledToPDF` are now this writer in a loop; no callback was added to them. Freed without `EndDocument` (an exception) the file is closed but has no translucency or links; `EndDocument` with no page raises `ECADPageError`. Test in `CADSys4.Tests.GraphicsFNC` (`TCADPDFWriterTests`): three pages of one sheet, the layer colour changed before each, read back as red, green and blue in page order. Left for VisualPlanner: *Scenes - Export...* to PDF with one file.
+**Status:** done in CADSysFNC, fa60770 (`TCADPDFWriter`). In VisualPlanner (2026-11-16): *Scenes - Export...* to PDF writes
+one file, a page per scene (`TVPScenePDF` in `uvp.scenes.output`); `/scenetest` on Uithoorn: one PDF of 4 pages for 4
+scenes, on the model and on paper.
+
+## CS-U4 - The drawing's extension beyond 100 km
+
+**Why:** georeferencing (WP-16.1, decision 0021): a drawing in RD New in millimetres lies at x 0-300 km, y 300-620 km, so its
+coordinates are 1.5E8 to 6.2E8. `TFNCCADCmp2D.GetExtension` (`DrawingExtension`) starts its union at
+`Rect2D(MaxCoord, MaxCoord, MinCoord, MinCoord)`, and `MaxCoord`/`MinCoord` are +-1.0E8 (`FMX.FNCCS4BaseTypes`). A box whose
+left edge is beyond 1E8 never lowers the start value, so the extension always reaches down to (1E8, 1E8):
+`ZoomToExtension` showed hundreds of kilometres with the drawing a speck in a corner, and `TCADSheetViewport.EffectiveWindow`
+falls back on the same wrong box.
+
+**Wanted:** the union starts from the first counted object's box (or from +-`MaxDouble`), not from +-1E8. Worth a look while
+there: other places that take `MaxCoord`/`MinCoord` as "beyond any drawing".
+
+**Exit check:** a test in CADSysFNC: two lines at (155 000 000, 463 000 000) - (155 100 000, 463 075 000) and
+(155 050 000, 462 990 000) - (155 060 000, 463 000 000) give exactly that box; Zoom all on such a drawing shows it with its
+margin. In VisualPlanner: `uvp.cad.extent` and its callers go back to `DrawingExtension` / `ZoomToExtension`.
+
+**Priority:** medium. VisualPlanner works around it (`VPDrawingExtension`, `VPZoomToDrawing` in `uvp.cad.extent`; test
+`ExtentInRDCoordinates`); a paper viewport that frames nothing still falls back on the wrong box.
+
+**Status:** done in CADSysFNC, db3f0b4 (2026-12-11). `DrawingExtension` (2D and 3D) starts its union from the first object that counts; with nothing counted it is inside out, as before (callers read that as empty), and now also with no objects at all, where it was left unset. `ZoomToExtension` with every layer off leaves the view alone instead of zooming to that inside-out box, and gives a single point a margin. Tests in `CADSys4.Tests.Sheets` (`TCADDrawingExtensionTests`): the two RD lines give exactly their box, in 2D and 3D, through a viewport that frames nothing, a page setup without a window and Zoom all. Looked at and left: `MaxCoord` as the pick distance when nothing is hit and as the snap origin's "not set" value (neither is a coordinate of the drawing), and the box a 3D object has between loading and its first `UpdateExtension` (+-1E8). Left for VisualPlanner: `uvp.cad.extent` and its callers back to `DrawingExtension` / `ZoomToExtension`.
