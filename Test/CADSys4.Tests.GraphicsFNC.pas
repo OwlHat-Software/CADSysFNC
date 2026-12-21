@@ -13,7 +13,7 @@ interface
 
 uses
   Winapi.Windows, System.SysUtils, System.Types, System.Classes,
-  System.UITypes, System.Math, Vcl.Graphics,
+  System.UITypes, System.Math, Vcl.Graphics, Vcl.Forms,
   DUnitX.TestFramework,
   VCL.TMSFNCGraphics, VCL.TMSFNCGraphicsTypes,
   VCL.FNCCS4BaseTypes, VCL.FNCCS4Graphics, VCL.FNCCS4GraphicsFNC,
@@ -264,6 +264,43 @@ type
     procedure FreedWithoutEndDocumentTheFileIsClosed;
     [Test]
     procedure AddingWithNoDocumentRaises;
+  end;
+
+  { : CS-U5: a viewport squeezed until there is no room, and the ruler and
+    grid beside it. Run with floating-point exceptions masked, as FMX has
+    them: that is where the window became infinite and the ruler hung. }
+  [TestFixture]
+  TCADNoRoomTests = class(TObject)
+  private
+    FMask: TArithmeticExceptionMask;
+    FCAD: TFNCCADCmp2D;
+    procedure SameWindow(const AExpected, AActual: TRect2D;
+      const AWhen: string);
+  public
+    [Setup]
+    procedure Setup;
+    [TearDown]
+    procedure TearDown;
+    [Test]
+    [TestCase('no height', '800,0')]
+    [TestCase('no width', '0,600')]
+    [TestCase('nothing', '0,0')]
+    [TestCase('a few pixels high', '800,3')]
+    [TestCase('a few pixels wide', '3,600')]
+    procedure AViewportWithoutRoomKeepsItsWindow(const AWidth,
+      AHeight: Integer);
+    [Test]
+    procedure TheTransformLeavesTheWindowOfAnEmptyScreen;
+    [Test]
+    procedure TheTransformOfAnEmptyWindowIsTheIdentity;
+    [Test]
+    procedure AWindowThatIsNotFiniteIsNotTaken;
+    [Test]
+    procedure RulerAndGridStopOnAnInfiniteWindow;
+    [Test]
+    procedure RulerAndGridStopWhenAStepIsLost;
+    [Test]
+    procedure TheRulerStillDrawsItsTicks;
   end;
 
   { : CS-10: text that has to come out the same on every device -
@@ -2728,6 +2765,232 @@ begin
 end;
 
 { ==================================================================
+  TCADNoRoomTests
+  ================================================================== }
+
+type
+  { : A viewport whose window can be made anything, past every check. }
+  TForcedViewport = class(TFNCCADViewport2D)
+  protected
+    function BuildViewportTransform(var ViewWin: TRect2D;
+      const ScreenWin: TRect; const AspectRatio: TRealType): TTransf2D;
+      override;
+  public
+    Forced: Boolean;
+    ForcedWindow: TRect2D;
+    procedure Grid;
+  end;
+
+  TOpenRuler = class(TFNCRuler)
+  public
+    { : Draws the ruler on a bitmap and counts what is not background. }
+    function Ink: Integer;
+  end;
+
+function TForcedViewport.BuildViewportTransform(var ViewWin: TRect2D;
+  const ScreenWin: TRect; const AspectRatio: TRealType): TTransf2D;
+begin
+  if not Forced then
+    Exit(inherited BuildViewportTransform(ViewWin, ScreenWin, AspectRatio));
+  ViewWin := ForcedWindow;
+  Result := IdentityTransf2D;
+end;
+
+procedure TForcedViewport.Grid;
+begin
+  DrawGrid(VisualRect, OffScreenCanvas);
+end;
+
+function TOpenRuler.Ink: Integer;
+var
+  TmpG: TTMSFNCGraphics;
+  TmpBmp: TBitmap;
+  X, Y: Integer;
+begin
+  Result := 0;
+  TmpG := TTMSFNCGraphics.CreateBitmapCanvas(Round(Width), Round(Height),
+    False, False);
+  try
+    TmpG.BeginScene;
+    try
+      Draw(TmpG, RectF(0, 0, Width, Height));
+    finally
+      TmpG.EndScene;
+    end;
+    TmpBmp := TmpG.Bitmap;
+    for Y := 2 to TmpBmp.Height - 3 do
+      for X := 2 to TmpBmp.Width - 3 do
+        if ColorToRGB(TmpBmp.Canvas.Pixels[X, Y]) <> clWhite then
+          Inc(Result);
+  finally
+    TmpG.Free;
+  end;
+end;
+
+procedure TCADNoRoomTests.Setup;
+begin
+  FMask := GetExceptionMask;
+  SetExceptionMask(exAllArithmeticExceptions);
+  FCAD := TFNCCADCmp2D.Create(nil);
+end;
+
+procedure TCADNoRoomTests.TearDown;
+begin
+  FCAD.Free;
+  ClearExceptions(False);
+  SetExceptionMask(FMask);
+end;
+
+procedure TCADNoRoomTests.SameWindow(const AExpected, AActual: TRect2D;
+  const AWhen: string);
+begin
+  Assert.AreEqual(AExpected.Left, AActual.Left, 0.001, AWhen + ': left');
+  Assert.AreEqual(AExpected.Right, AActual.Right, 0.001, AWhen + ': right');
+  Assert.AreEqual(AExpected.Bottom, AActual.Bottom, 0.001, AWhen + ': bottom');
+  Assert.AreEqual(AExpected.Top, AActual.Top, 0.001, AWhen + ': top');
+end;
+
+procedure TCADNoRoomTests.AViewportWithoutRoomKeepsItsWindow(const AWidth,
+  AHeight: Integer);
+var
+  TmpView: TFNCCADViewport2D;
+  TmpBefore: TRect2D;
+  TmpPt: TPoint2D;
+begin
+  TmpView := TFNCCADViewport2D.Create(nil);
+  try
+    TmpView.CADCmp := FCAD;
+    TmpView.AspectRatio := 1;
+    TmpView.SetBounds(0, 0, 800, 600);
+    TmpView.ZoomWindow(Rect2D(116000000, 471000000, 116800000, 471600000));
+    TmpBefore := TmpView.VisualRect;
+    TmpView.SetBounds(0, 0, AWidth, AHeight);
+    TmpView.ZoomWindow(TmpView.VisualRect);
+    SameWindow(TmpBefore, TmpView.VisualRect, 'without room');
+    { The transform is finite, and goes both ways. }
+    TmpPt := TmpView.ScreenToViewport(TmpView.ViewportToScreen(
+      Point2D(116400000, 471300000)));
+    Assert.AreEqual(116400000.0, TmpPt.X, 1.0, 'there and back, X');
+    Assert.AreEqual(471300000.0, TmpPt.Y, 1.0, 'there and back, Y');
+    TmpView.SetBounds(0, 0, 800, 600);
+    TmpView.ZoomWindow(TmpView.VisualRect);
+    SameWindow(TmpBefore, TmpView.VisualRect, 'with room again');
+  finally
+    TmpView.Free;
+  end;
+end;
+
+procedure TCADNoRoomTests.TheTransformLeavesTheWindowOfAnEmptyScreen;
+var
+  TmpWin: TRect2D;
+  TmpT: TTransf2D;
+begin
+  TmpWin := Rect2D(10, 20, 110, 70);
+  TmpT := GetVisualTransform2D(TmpWin, Rect(0, 0, 800, 0), 1.0);
+  SameWindow(Rect2D(10, 20, 110, 70), TmpWin, 'no height');
+  Assert.AreEqual(8.0, TmpT[1, 1], 1E-9, 'the width still maps');
+  Assert.IsTrue(TmpT[2, 2] < 0, 'and the height is not lost');
+  TmpT := GetVisualTransform2D(TmpWin, Rect(0, 0, 0, 0), 1.0);
+  SameWindow(Rect2D(10, 20, 110, 70), TmpWin, 'nothing');
+  Assert.IsFalse(IsNan(TmpT[3, 1]) or IsInfinite(TmpT[3, 1]), 'finite');
+end;
+
+procedure TCADNoRoomTests.TheTransformOfAnEmptyWindowIsTheIdentity;
+var
+  TmpWin: TRect2D;
+  TmpT: TTransf2D;
+begin
+  TmpWin := Rect2D(10, 20, 10, 20);
+  TmpT := GetVisualTransform2D(TmpWin, Rect(0, 0, 800, 600), 1.0);
+  SameWindow(Rect2D(10, 20, 10, 20), TmpWin, 'as it was');
+  Assert.AreEqual(1.0, TmpT[1, 1], 0.0, 'identity, X');
+  Assert.AreEqual(1.0, TmpT[2, 2], 0.0, 'identity, Y');
+  Assert.AreEqual(0.0, TmpT[3, 1], 0.0, 'identity, offset');
+end;
+
+procedure TCADNoRoomTests.AWindowThatIsNotFiniteIsNotTaken;
+var
+  TmpView: TFNCCADViewport2D;
+  TmpBefore: TRect2D;
+begin
+  TmpView := TFNCCADViewport2D.Create(nil);
+  try
+    TmpView.CADCmp := FCAD;
+    TmpView.SetBounds(0, 0, 800, 600);
+    TmpView.ZoomWindow(Rect2D(0, 0, 80, 60));
+    TmpBefore := TmpView.VisualRect;
+    TmpView.ZoomWindow(Rect2D(0, 0, Infinity, 60));
+    SameWindow(TmpBefore, TmpView.VisualRect, 'infinite');
+    TmpView.ZoomWindow(Rect2D(0, NaN, 80, 60));
+    SameWindow(TmpBefore, TmpView.VisualRect, 'not a number');
+  finally
+    TmpView.Free;
+  end;
+end;
+
+{ : Draws both rulers and the grid of a viewport showing AWindow. Coming
+  back at all is the test; the ink of the rulers is the answer. }
+function InkOver(const ACAD: TFNCCADCmp2D; const AWindow: TRect2D): Integer;
+var
+  TmpForm: TForm;
+  TmpView: TForcedViewport;
+  TmpRuler: TOpenRuler;
+  TmpKind: TRulerOrientationType;
+begin
+  Result := 0;
+  { A parent, so that the ruler can ask where the viewport is. }
+  TmpForm := TForm.CreateNew(nil);
+  try
+    TmpView := TForcedViewport.Create(TmpForm);
+    TmpView.Parent := TmpForm;
+    TmpView.CADCmp := ACAD;
+    TmpView.SetBounds(20, 20, 800, 600);
+    TmpView.GridDeltaX := 10;
+    TmpView.GridDeltaY := 10;
+    TmpView.ForcedWindow := AWindow;
+    TmpView.Forced := True;
+    TmpView.ZoomWindow(Rect2D(0, 0, 800, 600));
+    TmpView.Grid;
+    for TmpKind := Low(TRulerOrientationType) to High(TRulerOrientationType) do
+    begin
+      TmpRuler := TOpenRuler.Create(TmpForm);
+      TmpRuler.Parent := TmpForm;
+      TmpRuler.Orientation := TmpKind;
+      TmpRuler.LinkedViewport := TmpView;
+      if TmpKind = otOrizontal then
+        TmpRuler.SetBounds(20, 0, 800, 20)
+      else
+        TmpRuler.SetBounds(0, 20, 60, 600);
+      Inc(Result, TmpRuler.Ink);
+    end;
+  finally
+    TmpForm.Free;
+  end;
+end;
+
+procedure TCADNoRoomTests.RulerAndGridStopOnAnInfiniteWindow;
+begin
+  Assert.AreEqual(0, InkOver(FCAD, Rect2D(0, 0, Infinity, Infinity)),
+    'nothing to the right end');
+  Assert.AreEqual(0, InkOver(FCAD, Rect2D(NaN, NaN, NaN, NaN)),
+    'nothing for no number');
+end;
+
+procedure TCADNoRoomTests.RulerAndGridStopWhenAStepIsLost;
+begin
+  { At 1E18 a step of 10 changes nothing: the next number is 128 on. }
+  InkOver(FCAD, Rect2D(1E18, 1E18, 1E18 + 1E5, 1E18 + 1E5));
+  InkOver(FCAD, Rect2D(-1E18 - 1E5, -1E18 - 1E5, -1E18, -1E18));
+  Assert.Pass('came back');
+end;
+
+procedure TCADNoRoomTests.TheRulerStillDrawsItsTicks;
+begin
+  Assert.IsTrue(InkOver(FCAD, Rect2D(0, 0, 800, 600)) > 100,
+    'ticks and numbers');
+end;
+
+{ ==================================================================
   TCADSheetTiledOutputTests
   ================================================================== }
 
@@ -3224,6 +3487,7 @@ TDUnitX.RegisterTestFixture(TCADPDFPaperTests);
 TDUnitX.RegisterTestFixture(TCADPDFAlphaTests);
 TDUnitX.RegisterTestFixture(TCADSheetTiledOutputTests);
 TDUnitX.RegisterTestFixture(TCADPDFWriterTests);
+TDUnitX.RegisterTestFixture(TCADNoRoomTests);
 TDUnitX.RegisterTestFixture(TCADGDIExportTests);
 TDUnitX.RegisterTestFixture(TCADSVGExportTests);
 TDUnitX.RegisterTestFixture(TCADFNCGraphicsTests);

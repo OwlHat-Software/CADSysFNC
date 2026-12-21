@@ -3597,6 +3597,16 @@ type
   TCADViewportSimpleHook = function(Sender: TObject): Boolean of object;
 
   TFNCCADViewport = class(TTMSFNCCustomControl)
+  public const
+    { : Below this many pixels, wide or high, there is no room to keep an
+      aspect in: the window is left alone. }
+    MinViewPixels = 16;
+  protected
+    { : The size and aspect to map onto AScreen with: as given, or, below
+      MinViewPixels, at least one pixel each way and no aspect, so that
+      the window is not changed. For BuildViewportTransform. }
+    class procedure MakeRoom(var AScreen: TRect;
+      var AAspect: TRealType); static;
   private
     fViewGuard: TCADSysCriticalSection;
     fCADCmp: TFNCCADCmp;
@@ -9892,6 +9902,11 @@ function Scale2D(const Sx, Sy: TRealType): TTransf2D;
   <LI=<I=W> is the source rectangle>
   <LI=<I=V> is the destionation rectangle>
   <LI=<I=Aspect> is the aspect ratio, that is <I=XW/YW>.>
+
+  A <I=V> without width or height has no aspect to keep: <I=W> is left as
+  it is, and the side that is missing counts as one pixel, so that the
+  transform is finite and can be inverted. For a <I=W> that is empty or not
+  finite the result is <See const=IdentityTransf2D>.
 }
 function GetVisualTransform2D(var W: TRect2D; const V: TRect; Aspect: TRealType)
   : TTransf2D;
@@ -12215,10 +12230,35 @@ begin
   Result.SecondEdge.W := 1.0;
 end;
 
+{ : Whether every side of R is a number: not infinite and not NaN. }
+function IsFiniteRect2D(const R: TRect2D): Boolean;
+
+  function Finite(const AValue: TRealType): Boolean;
+  begin
+    Result := not (IsNan(AValue) or IsInfinite(AValue));
+  end;
+
+begin
+  Result := Finite(R.Left) and Finite(R.Right) and Finite(R.Bottom) and
+    Finite(R.Top);
+end;
+
+{ : Moves AValue on by AStep. False when it did not get anywhere: a step
+  that is zero, or too small to change so large a value. A loop that walks
+  to the end of a window stops there, or it would never end (CS-U5). }
+function StepOn(var AValue: TRealType; const AStep: TRealType): Boolean;
+var
+  TmpNext: TRealType;
+begin
+  TmpNext := AValue + AStep;
+  Result := TmpNext > AValue;
+  AValue := TmpNext;
+end;
+
 function GetVisualTransform2D(var W: TRect2D; const V: TRect; Aspect: TRealType)
   : TTransf2D;
 var
-  TmpAsp: TRealType;
+  TmpAsp, TmpW, TmpH: TRealType;
 begin
   {
     | Sx                     0                          0 |
@@ -12229,28 +12269,39 @@ begin
     Sy=(V.Top-V.Bottom-1.0)/(W.Top-W.Bottom)
     Se pero' AspectRatio=Sx/Sy > 0 allora Sy=Sx/AspectRatio.
   }
-  try
+  { Everything that would divide by zero is looked at first (CS-U5). This
+    used to wait for EZeroDivide, which FMX never raises: it masks
+    floating-point exceptions, so there the window became infinite and the
+    transform NaN. }
+  Result := IdentityTransf2D;
+  if not IsFiniteRect2D(W) then
+    Exit;
+  TmpW := V.Right - V.Left;
+  TmpH := V.Bottom - V.Top;
+  if (TmpW <> 0) and (TmpH <> 0) then
+  begin
     if Aspect > 0.0 then
     begin
-      TmpAsp := (V.Right - V.Left) / (V.Bottom - V.Top) * Aspect;
+      TmpAsp := TmpW / TmpH * Aspect;
       if (W.Top - W.Bottom) > (W.Right - W.Left) / TmpAsp then
         W.Right := W.Left + (W.Top - W.Bottom) * TmpAsp
       else
         W.Top := W.Bottom + (W.Right - W.Left) / TmpAsp;
     end;
-    Result[1, 1] := (V.Right - V.Left) / (W.Right - W.Left);
-    Result[1, 2] := 0.0;
-    Result[1, 3] := 0.0;
-    Result[2, 1] := 0.0;
-    Result[2, 2] := (V.Top - V.Bottom) / (W.Top - W.Bottom);
-    Result[2, 3] := 0.0;
-    Result[3, 1] := V.Left - Result[1, 1] * W.Left - 0.5;
-    Result[3, 2] := V.Bottom - Result[2, 2] * W.Bottom - 0.5;
-    Result[3, 3] := 1.0;
-  except
-    on EZeroDivide do
-      Result := IdentityTransf2D;
+  end
+  else
+  begin
+    if TmpW = 0 then
+      TmpW := 1.0;
+    if TmpH = 0 then
+      TmpH := 1.0;
   end;
+  if (W.Right = W.Left) or (W.Top = W.Bottom) then
+    Exit;
+  Result[1, 1] := TmpW / (W.Right - W.Left);
+  Result[2, 2] := -TmpH / (W.Top - W.Bottom);
+  Result[3, 1] := V.Left - Result[1, 1] * W.Left - 0.5;
+  Result[3, 2] := V.Bottom - Result[2, 2] * W.Bottom - 0.5;
 end;
 
 function MultiplyTransform2D(const M1, M2: TTransf2D): TTransf2D;
@@ -20147,7 +20198,8 @@ var
         Pnt2 := ViewportToScreen(Point2D(ARect.Right, CurrY));
         DecCnv.MoveTo(Round(Pnt1.X), Round(Pnt1.Y));
         DecCnv.LineTo(Round(Pnt2.X), Round(Pnt2.Y));
-        CurrY := CurrY + DY;
+        if not StepOn(CurrY, DY) then
+          Break;
       end;
       while (CurrX <= ARect.Right) do
       begin
@@ -20155,13 +20207,15 @@ var
         Pnt2 := ViewportToScreen(Point2D(CurrX, ARect.Bottom));
         DecCnv.MoveTo(Round(Pnt1.X), Round(Pnt1.Y));
         DecCnv.LineTo(Round(Pnt2.X), Round(Pnt2.Y));
-        CurrX := CurrX + DX;
+        if not StepOn(CurrX, DX) then
+          Break;
       end;
     end;
   end;
 
 begin
-  if (fGridDeltaX <= 0.0) or (fGridDeltaY <= 0.0) then
+  if (fGridDeltaX <= 0.0) or (fGridDeltaY <= 0.0) or
+    not IsFiniteRect2D(ARect) then
     Exit;
   { The caller owns the canvas; the grid used to wrap the raw TCanvas in
     one of its own here. }
@@ -20247,6 +20301,8 @@ var
   OldView: TRect2D;
 begin
   StopRepaint;
+  if not IsFiniteRect2D(ViewWin) then
+    Exit;
   ViewWin := ReorderRect2D(ViewWin);
   OldView := fVisualWindow;
   if (ViewWin.Bottom = ViewWin.Top) or (ViewWin.Right = ViewWin.Left) then
@@ -20361,6 +20417,19 @@ function TFNCCADViewport.BuildViewportTransform(var ViewWin: TRect2D;
   const ScreenWin: TRect; const AspectRatio: TRealType): TTransf2D;
 begin
   Result := IdentityTransf2D;
+end;
+
+class procedure TFNCCADViewport.MakeRoom(var AScreen: TRect;
+  var AAspect: TRealType);
+begin
+  { A view a few pixels high would keep its aspect by growing the window
+    hundreds of times, and stay zoomed out when the room came back. }
+  if (AScreen.Right - AScreen.Left >= MinViewPixels) and
+    (AScreen.Bottom - AScreen.Top >= MinViewPixels) then
+    Exit;
+  AAspect := 0.0;
+  AScreen.Right := AScreen.Left + Max(1, AScreen.Right - AScreen.Left);
+  AScreen.Bottom := AScreen.Top + Max(1, AScreen.Bottom - AScreen.Top);
 end;
 
 procedure TFNCCADViewport.ZoomWindow(const NewWindow: TRect2D);
@@ -20893,7 +20962,10 @@ begin
     fCanvas.Brush.Color := FNCToCADColor(Color);
     fCanvas.Brush.Style := cbsSolid;
     fCanvas.Graphics.FillRect(TmpRect);
-    if fOwnerView = nil then
+    { No ticks without a window to put them in, or a step to put between
+      them. }
+    if (fOwnerView = nil) or (fStepSize <= 0.0) or
+      not IsFiniteRect2D(fOwnerView.VisualRect) then
       Exit;
     fCanvas.Pen.Color := TColorToCADColor(fTicksColor);
     fCanvas.Pen.Width := 1;
@@ -20916,7 +20988,8 @@ begin
               TmpPt := ViewToRuler(Point2D(TmpVal, 0));
               if Abs(TmpPt.X - LastPt) > MinSize then
                 Break;
-              TmpVal := TmpVal + TmpStep;
+              if not StepOn(TmpVal, TmpStep) then
+                Break;
               TmpStep := TmpStep * 2.0;
             end;
             // Disegna il righello.
@@ -20931,7 +21004,8 @@ begin
               RulerTextOut(TmpPt.X,
                 ControlRect.Bottom - Abs(RulerFontHeight) - 2,
                 Format('%6.2f', [TmpVal]));
-              TmpVal := TmpVal + TmpStep;
+              if not StepOn(TmpVal, TmpStep) then
+                Break;
             end;
             // Subdivisions.
             if fStepDivisions > 0 then
@@ -20944,7 +21018,8 @@ begin
                 fCanvas.MoveTo(TmpPt.X, ControlRect.Top);
                 fCanvas.LineTo(TmpPt.X,
                   ControlRect.Top + ScaledThickness div 2);
-                TmpVal := TmpVal + TmpStep;
+                if not StepOn(TmpVal, TmpStep) then
+                  Break;
               end;
             end;
           end;
@@ -20962,7 +21037,8 @@ begin
               TmpPt := ViewToRuler(Point2D(0, TmpVal));
               if Abs(TmpPt.Y - LastPt) > MinSize then
                 Break;
-              TmpVal := TmpVal + TmpStep;
+              if not StepOn(TmpVal, TmpStep) then
+                Break;
               TmpStep := TmpStep * 2.0;
             end;
             // Disegna il righello.
@@ -20987,7 +21063,8 @@ begin
               TmpLabel := TmpTick + RulerTextWidth(TmpText) + 4;
               if TmpLabel > TmpNeed then
                 TmpNeed := TmpLabel;
-              TmpVal := TmpVal + TmpStep;
+              if not StepOn(TmpVal, TmpStep) then
+                Break;
             end;
             { This paint is already clipped to the width it was given;
               the next one gets the room. }
@@ -21006,7 +21083,8 @@ begin
                 TmpPt := ViewToRuler(Point2D(0, TmpVal));
                 fCanvas.MoveTo(ControlRect.Left, TmpPt.Y);
                 fCanvas.LineTo(ControlRect.Left + TmpTick div 2, TmpPt.Y);
-                TmpVal := TmpVal + TmpStep;
+                if not StepOn(TmpVal, TmpStep) then
+                  Break;
               end;
             end;
           end;
@@ -22937,8 +23015,14 @@ end;
 
 function TFNCCADViewport2D.BuildViewportTransform(var ViewWin: TRect2D;
   const ScreenWin: TRect; const AspectRatio: TRealType): TTransf2D;
+var
+  TmpScreen: TRect;
+  TmpAspect: TRealType;
 begin
-  Result := GetVisualTransform2D(ViewWin, ScreenWin, AspectRatio);
+  TmpScreen := ScreenWin;
+  TmpAspect := AspectRatio;
+  MakeRoom(TmpScreen, TmpAspect);
+  Result := GetVisualTransform2D(ViewWin, TmpScreen, TmpAspect);
 end;
 
 // =====================================================================
@@ -24209,16 +24293,21 @@ function TFNCCADViewport3D.BuildViewportTransform(var ViewWin: TRect2D;
   const ScreenWin: TRect; const AspectRatio: TRealType): TTransf2D;
 var
   TmpS: TRect2D;
+  TmpScreen: TRect;
+  TmpAspect: TRealType;
 begin
+  TmpScreen := ScreenWin;
+  TmpAspect := AspectRatio;
+  MakeRoom(TmpScreen, TmpAspect);
   // Crea la trasformazione da ViewPlane a Schermo. Viene usata per zoom e interazioni con l'utente.
-  Result := GetVisualTransform2D(ViewWin, ScreenWin, AspectRatio);
+  Result := GetVisualTransform2D(ViewWin, TmpScreen, TmpAspect);
   // Crea la trasformazione di normalizzazione. Usata per disegnare.
   if fBackPlane <> fFrontPlane then
     fViewNormalization := MultiplyTransform3D(fViewOrientation,
       BuildViewNormalizationTransform(ViewWin, fFrontPlane, fBackPlane));
   // Aggiunge la mappatura da NRC a Schermo.
   TmpS := Rect2D(-1.0, -1.0, 1.0, 1.0);
-  fViewMapping := GetVisualTransform2D(TmpS, ScreenWin, 0.0);
+  fViewMapping := GetVisualTransform2D(TmpS, TmpScreen, 0.0);
 end;
 
 procedure TFNCCADViewport3D.DrawObject(const Obj: TGraphicObject;
