@@ -6,7 +6,7 @@ DUnitX that ships with the IDE (`$(BDS)\source\DUnitX`).
 | Project | Covers | Last run |
 |---|---|---|
 | `CADSys4Tests` | the library: geometry, structures, shapes, JSON, DXF, the legacy reader, saved views, the page model, sheets, the drawing layer and its VCL backend | 759 found, 752 passed, 0 failed, 7 ignored |
-| `CADSysFNCTests` | the FNC backend, drawn into a `TTMSFNCGraphics` bitmap | 80 / 80 |
+| `CADSysFNCTests` | the FNC backend, drawn into a `TTMSFNCGraphics` bitmap | 91 / 91 |
 
 Both need TMS FNC Core to compile: the main suite links the library's registration unit, which uses it.
 

@@ -1,4 +1,4 @@
-<!-- Copied from VisualPlannerFNC\docs\library-changes\cadsysfnc_changes.md (its master), 2026-12-11.
+<!-- Copied from VisualPlannerFNC\docs\library-changes\cadsysfnc_changes.md (its master), 2026-12-21.
      The status of each item is kept here. -->
 
 | ID | Change | Priority | Status |
@@ -7,6 +7,7 @@
 | CS-U2 | A hidden layer is hidden on paper too | High | Done (c97dd5e) |
 | CS-U3 | A PDF whose pages differ by more than their sheet | Medium | Done (fa60770) |
 | CS-U4 | The drawing's extension beyond 100 km | Medium | Done (db3f0b4) |
+| CS-U5 | A viewport without height or width hangs the ruler | Medium | Done (dae8763) |
 # CADSysFNC - changes wanted by VisualPlanner
 
 Specified here, made in the CADSysFNC repository. Numbers `CS-Un` are VisualPlanner's own, to keep them apart from the
@@ -99,3 +100,25 @@ margin. In VisualPlanner: `uvp.cad.extent` and its callers go back to `DrawingEx
 `ExtentInRDCoordinates`); a paper viewport that frames nothing still falls back on the wrong box.
 
 **Status:** done in CADSysFNC, db3f0b4 (2026-12-11). `DrawingExtension` (2D and 3D) starts its union from the first object that counts; with nothing counted it is inside out, as before (callers read that as empty), and now also with no objects at all, where it was left unset. `ZoomToExtension` with every layer off leaves the view alone instead of zooming to that inside-out box, and gives a single point a margin. Tests in `CADSys4.Tests.Sheets` (`TCADDrawingExtensionTests`): the two RD lines give exactly their box, in 2D and 3D, through a viewport that frames nothing, a page setup without a window and Zoom all. Looked at and left: `MaxCoord` as the pick distance when nothing is hit and as the snap origin's "not set" value (neither is a coordinate of the drawing), and the box a 3D object has between loading and its first `UpdateExtension` (+-1E8). Left for VisualPlanner: `uvp.cad.extent` and its callers back to `DrawingExtension` / `ZoomToExtension`.
+
+## CS-U5 - A viewport without height or width hangs the ruler
+
+**Why:** Jacco (2026-12-21): the docked timeline dragged up froze the whole program. With no height left for the drawing,
+`GetVisualTransform2D` (`FMX.FNCCADSys4`, and its copy further down) divides by `V.Bottom - V.Top` = 0 to keep the aspect.
+FMX masks floating-point exceptions, so the `EZeroDivide` handler never runs: the visual window becomes infinite and the
+transform NaN. `TFNCRuler.Draw` then loops `while TmpVal <= VisualRect.Right` without end, inside the paint, on the main
+thread.
+
+**Wanted:**
+
+- `GetVisualTransform2D` checks for an empty `V` (and an empty `W`) instead of relying on the exception, and leaves `W` as
+  it was, so the same window is back when the viewport has room again;
+- `TFNCRuler.Draw` (and `DrawGrid`) draw nothing when the visual window is not finite, and stop when a step no longer
+  changes the value.
+
+**Exit check:** a test in CADSysFNC: a viewport of 800 x 600 made 800 x 0 and back keeps its `VisualRect`. In VisualPlanner
+`TVPViewport2D` (`uvp.cad.viewport`) can go, its test `NoRoomKeepsTheWindow` stays.
+
+**Priority:** medium. VisualPlanner works around it with `TVPViewport2D`.
+
+**Status:** done in CADSysFNC, dae8763 (2026-12-21). `GetVisualTransform2D` leaves the window of an empty screen as it was, counts the missing side as one pixel (finite, and it can be inverted), and gives the identity for an empty or non-finite window. Added to what was asked, because `NoRoomKeepsTheWindow` has a case of 800 x 3: below `TFNCCADViewport.MinViewPixels` (16) wide or high the 2D and 3D viewports do not grow the window either. `ZoomWindow` does not take a non-finite window. `TFNCRuler.Draw` and `DrawGrid` draw nothing for one, and stop when a step no longer changes the value. Tests in `CADSys4.Tests.GraphicsFNC` (`TCADNoRoomTests`), with floating-point exceptions masked as on FMX. Found and not changed: from 16 pixels up a resize still keeps the aspect by growing the window, never by shrinking it, so making a viewport low and high again leaves it zoomed out; and the ruler draws no ticks when the window's right edge is negative. Left for VisualPlanner: `TVPViewport2D` can go.
